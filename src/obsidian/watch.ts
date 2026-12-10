@@ -84,6 +84,8 @@ export class ChangeWatcher {
   /** 最近一次 run() 开始时刻；配合 RUN_STUCK_MS 做看门狗 */
   private runStartedAt = 0;
   private readonly dirty: Map<string, number>;
+  /** 最近一轮引擎自己写过的路径：Obsidian 异步刷新 stat 的窗口期内用于排除误判 */
+  private recentSelf = new Set<string>();
   private readonly app: AppLike;
   private readonly settings: Settings;
   private readonly events: WatchEvents;
@@ -295,7 +297,11 @@ export class ChangeWatcher {
     this.lastTickAt = Date.now();
     const now = Date.now();
     const snap = this.snapshot();
-    const touched = touchedPaths(this.baseline, snap);
+    // 引擎自己写过的路径在 baseline 追上它们的真实 mtime 前，会被误判成外部改动；
+    // 用 recentSelf 排除（见 fire()），并清掉已被 baseline 吸收的（不再出现在原始变动里）。
+    const rawTouched = touchedPaths(this.baseline, snap);
+    const touched = rawTouched.filter((p) => !this.recentSelf.has(p));
+    for (const p of [...this.recentSelf]) if (!rawTouched.includes(p)) this.recentSelf.delete(p);
     this.baseline = snap;
     if (touched.length > 0) {
       touch(this.dirty, touched, now);
@@ -328,6 +334,10 @@ export class ChangeWatcher {
         this.dirty.clear();
         const written = await this.events.onQuietReached({ due, originals });
         const selfWritten = new Set(written ?? []);
+        // 记录本轮引擎自己写过的路径：Obsidian 异步刷新 stat.mtime，若 after 拍到旧值，
+        // 下一轮 tick 会把它们误判成外部改动。用 recentSelf 集合在对比时排除，
+        // 直到 baseline 追上它们的真实 mtime，而不是依赖快照时机（不引入定时器）。
+        this.recentSelf = new Set(selfWritten);
         const after = this.snapshot();
         this.baseline = after;
         const external = touchedPaths(before, after).filter((p) => !selfWritten.has(p));
