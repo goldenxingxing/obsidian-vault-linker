@@ -88,6 +88,27 @@ export interface PlanOutput {
   autolinks: Map<string, string[]>;
   /** 每篇在范围笔记的标题（显示用，含别名/文件名回退）——供只读视图显示 */
   titles: Map<string, string>;
+  /** 每篇在范围笔记命中的实体集——供只读视图算「为什么相关」的共享主题 */
+  docEntities: Map<string, Set<string>>;
+  /** 每篇在范围笔记的摘要（正文第一个可读行）——供只读视图显示 */
+  summaries: Map<string, string>;
+}
+
+/**
+ * 两篇笔记的共享主题 = 实体集交集（按 code point 排序）。无交集返回 []。
+ * 供「为什么相关」展示：侧边栏视图与文末托管区块共用。
+ */
+export function sharedTopics(
+  docEntities: ReadonlyMap<string, Set<string>>,
+  a: string,
+  b: string,
+): string[] {
+  const mine = docEntities.get(a);
+  const theirs = docEntities.get(b);
+  if (!mine || !theirs) return [];
+  const shared: string[] = [];
+  for (const x of mine) if (theirs.has(x)) shared.push(x);
+  return pySort(shared);
 }
 
 /** 实体数超过它才用 EntityIndex（实测 41 个实体时逐个正则更快，681 个时慢 5 倍） */
@@ -198,7 +219,18 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     const targets = autolinks.get(rel) as string[];
     const displays = collapseDisplays(targets, dedupeDisplays(targets, (t) => titles.get(t) ?? ""), linkShort);
     for (const t of targets) {
-      body += fillTemplate(s.texts.relatedEntryLine, { link: wikilinkT(linkShort.get(t) ?? t.replace(/\.md$/, ""), displays.get(t)) }) + "\n";
+      let line = fillTemplate(s.texts.relatedEntryLine, { link: wikilinkT(linkShort.get(t) ?? t.replace(/\.md$/, ""), displays.get(t)) });
+      // P0-2：可选显示「为什么相关」——共享主题与摘要。默认关，保持既有区块逐字节不变（幂等基线）。
+      if (s.related.showTopics || s.related.showSummary) {
+        const meta: string[] = [];
+        if (s.related.showTopics) {
+          const topics = sharedTopics(docEntities, rel, t);
+          if (topics.length > 0) meta.push(s.texts.relatedTopicsLabel + topics.join(s.texts.relatedTopicsSep));
+        }
+        if (s.related.showSummary) meta.push(summaries.get(t) ?? s.texts.noSummary);
+        if (meta.length > 0) line += s.texts.relatedEntryMetaSep + meta.join(s.texts.relatedEntryMetaSep);
+      }
+      body += line + "\n";
     }
     return appendEndBlock(out, s.related.blockTag, body, sep);
   };
@@ -329,6 +361,8 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     matchers,
     autolinks,
     titles,
+    docEntities,
+    summaries,
   };
 }
 

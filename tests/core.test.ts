@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync as readF, writeFileSyn
 import { tmpdir } from "node:os";
 import { join as pjoin } from "node:path";
 import { classify } from "../src/core/classify.ts";
-import { planRun, type PlanOutput } from "../src/core/engine.ts";
+import { planRun, sharedTopics, type PlanOutput } from "../src/core/engine.ts";
 import {
   defaultSettings, mergeSettings, retargetTexts, applyAutoTexts, textsFor, newDomain, upgradeBuiltins, type Settings,
 } from "../src/core/settings.ts";
@@ -292,6 +292,58 @@ test("只读视图数据：planRun 暴露 autolinks 与 titles（与托管区块
   }
   // topN 生效：不超过配置上限
   assert.ok(aLinks.length <= Q.related.topN);
+});
+
+test("P0-2：暴露 docEntities/summaries；showTopics/showSummary 控制区块（默认关逐字节不变）", () => {
+  const files: Record<string, string> = {
+    "eng/a.md": "# A 文档\n\n关于 API 与缓存的说明。\n",
+    "eng/b.md": "# B 文档\n\n同样讨论 API 与缓存。\n",
+    "reviews/c.md": "# C 文档\n\n与 API 无关，只谈评审流程。\n",
+  };
+
+  // ---- 默认（两个开关都关）：区块与既有基线逐字节一致，不含主题/摘要
+  const base = runOnce(files, new Map(), Q);
+  const aBase = base.files["eng/a.md"];
+  assert.match(aBase, /- \[\[b\|B 文档\]\]\n/); // 条目原样，无 meta 尾缀
+  assert.ok(!aBase.includes("主题："), "默认关：区块不含共享主题");
+  assert.ok(!aBase.includes(" — "), "默认关：区块不含 meta 分隔符");
+
+  // ---- docEntities / summaries 已暴露：A 命中 API+缓存，摘要取正文第一可读行
+  const aEnts = base.out.docEntities.get("eng/a.md") as Set<string>;
+  assert.ok(aEnts.has("API") && aEnts.has("缓存"));
+  assert.equal(base.out.summaries.get("eng/a.md"), "关于 API 与缓存的说明。");
+  assert.equal(base.out.summaries.get("reviews/c.md"), "与 API 无关，只谈评审流程。");
+
+  // ---- 开 showTopics：b 条目变 `- [[b|B 文档]] — 主题：API、缓存`；c（只共享 API）为 `— 主题：API`
+  const sTopics = mergeSettings(Q, { related: { showTopics: true } });
+  const withTopics = runOnce(files, new Map(), sTopics);
+  const aTopics = withTopics.files["eng/a.md"];
+  assert.match(aTopics, /- \[\[b\|B 文档\]\] — 主题：API、缓存\n/);
+  assert.match(aTopics, /- \[\[c\|C 文档\]\] — 主题：API\n/);
+
+  // ---- 开 showSummary：b 条目追加第一行摘要
+  const sSummary = mergeSettings(Q, { related: { showSummary: true } });
+  const withSummary = runOnce(files, new Map(), sSummary);
+  assert.match(withSummary.files["eng/a.md"], /- \[\[b\|B 文档\]\] — 同样讨论 API 与缓存。\n/);
+
+  // ---- 两个都开：`— 主题：API、缓存 — 摘要`
+  const sBoth = mergeSettings(Q, { related: { showTopics: true, showSummary: true } });
+  const withBoth = runOnce(files, new Map(), sBoth);
+  assert.match(withBoth.files["eng/a.md"], /- \[\[b\|B 文档\]\] — 主题：API、缓存 — 同样讨论 API 与缓存。\n/);
+});
+
+test("sharedTopics：交集按 code point 排序；无交集/缺键返回空", () => {
+  const de = new Map<string, Set<string>>([
+    ["a.md", new Set(["缓存", "API"])],
+    ["b.md", new Set(["API", "缓存"])],
+    ["c.md", new Set(["缓存"])],
+    ["d.md", new Set(["其他"])],
+  ]);
+  // code point 排序：ASCII 在 CJK 前 → ["API", "缓存"]（与加入顺序无关）
+  assert.deepEqual(sharedTopics(de, "a.md", "b.md"), ["API", "缓存"]);
+  assert.deepEqual(sharedTopics(de, "a.md", "c.md"), ["缓存"]);
+  assert.deepEqual(sharedTopics(de, "a.md", "d.md"), []); // 无交集
+  assert.deepEqual(sharedTopics(de, "missing.md", "b.md"), []); // 缺键
 });
 
 test("opt-out 文档零改动", () => {

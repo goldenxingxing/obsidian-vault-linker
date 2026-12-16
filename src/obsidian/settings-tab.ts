@@ -45,7 +45,7 @@ function pollFor(quietSec: number): number {
 }
 
 /** control 定义的扁平键（多数字段在 settings 里是嵌套的，读写都经手这两个重写） */
-type ControlKey = "autoUpdate" | "quietPeriodSec" | "relatedTopN" | "mocEnabled" | "fromPaths" | "fromPathNames";
+type ControlKey = "autoUpdate" | "quietPeriodSec" | "relatedTopN" | "relatedShowTopics" | "relatedShowSummary" | "mocEnabled" | "fromPaths" | "fromPathNames";
 
 export class LinkerSettingTab extends PluginSettingTab {
   private plugin: VaultLinkerPlugin;
@@ -93,6 +93,10 @@ export class LinkerSettingTab extends PluginSettingTab {
         return this.s.trigger.quietPeriodSec;
       case "relatedTopN":
         return this.s.related.enabled ? this.s.related.topN : 0;
+      case "relatedShowTopics":
+        return this.s.related.showTopics;
+      case "relatedShowSummary":
+        return this.s.related.showSummary;
       case "mocEnabled":
         return this.s.moc.enabled;
       case "fromPaths":
@@ -123,6 +127,12 @@ export class LinkerSettingTab extends PluginSettingTab {
         if (n > 0) this.s.related.topN = n;
         break;
       }
+      case "relatedShowTopics":
+        this.s.related.showTopics = Boolean(value);
+        break;
+      case "relatedShowSummary":
+        this.s.related.showSummary = Boolean(value);
+        break;
       case "mocEnabled":
         this.s.moc.enabled = Boolean(value);
         break;
@@ -188,6 +198,17 @@ export class LinkerSettingTab extends PluginSettingTab {
         name: t("每篇笔记的相关链接数", "Related links per note"),
         desc: t("设为 0 就不加相关笔记。", "Set to 0 to add none."),
         control: { type: "slider", key: "relatedTopN", min: 0, max: 20, step: 1 },
+      },
+      {
+        name: t("在相关链接后显示共享主题", "Show shared topics after related links"),
+        desc: t("每条相关笔记后加上它与当前笔记共同命中哪些主题（如「主题：API、缓存」），说明为什么相关。",
+          "After each related note, list the topics it shares with the current note (e.g. \"Topics: API, cache\"), showing why it is related."),
+        control: { type: "toggle", key: "relatedShowTopics" },
+      },
+      {
+        name: t("在相关链接后显示摘要", "Show summary after related links"),
+        desc: t("每条相关笔记后加上它的第一行摘要。", "After each related note, add its first-line summary."),
+        control: { type: "toggle", key: "relatedShowSummary" },
       },
       {
         name: t("索引页", "Index pages"),

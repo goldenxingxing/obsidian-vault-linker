@@ -98,6 +98,13 @@
   text-decoration: underline;
 }
 
+.vault-linker-related-meta {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  padding: 0 4px 4px;
+  word-break: break-word;
+}
+
 /* 待处理笔记列表弹窗 */
 .vault-linker-pending {
   margin: 0;

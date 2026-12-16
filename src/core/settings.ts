@@ -63,6 +63,12 @@ export interface Texts {
   relatedHeading: string;
   relatedNavLine: string;
   relatedEntryLine: string;
+  /** 相关条目里「共享主题」的前缀（如「主题：」） */
+  relatedTopicsLabel: string;
+  /** 多个共享主题之间的连接符（如「、」） */
+  relatedTopicsSep: string;
+  /** 链接与「主题/摘要」之间的分隔符（如「 — 」） */
+  relatedEntryMetaSep: string;
   unmappedWarning: string;
 }
 
@@ -124,6 +130,10 @@ export interface Settings {
     sameDomainBoost: number;
     minScore: number;
     blockTag: string;
+    /** 文末托管区块里每条相关笔记后显示共享主题（默认关，保持既有区块不变） */
+    showTopics: boolean;
+    /** 文末托管区块里每条相关笔记后显示摘要（默认关，保持既有区块不变） */
+    showSummary: boolean;
   };
 
   moc: {
@@ -180,6 +190,9 @@ const TEXTS_ZH: Texts = {
   relatedHeading: "## 相关笔记",
   relatedNavLine: "- 导航：{link}",
   relatedEntryLine: "- {link}",
+  relatedTopicsLabel: "主题：",
+  relatedTopicsSep: "、",
+  relatedEntryMetaSep: " — ",
   unmappedWarning: "未映射目录归入根目录待归档: {rel}",
 };
 
@@ -196,6 +209,9 @@ const TEXTS_EN: Texts = {
   relatedHeading: "## Related notes",
   relatedNavLine: "- Index: {link}",
   relatedEntryLine: "- {link}",
+  relatedTopicsLabel: "Topics: ",
+  relatedTopicsSep: ", ",
+  relatedEntryMetaSep: " — ",
   unmappedWarning: "Unmapped folder → fallback domain: {rel}",
 };
 
@@ -361,6 +377,8 @@ export function defaultSettings(): Settings {
       sameDomainBoost: 1.5,
       minScore: 0,
       blockTag: "AUTO-LINKS",
+      showTopics: false,
+      showSummary: false,
     },
     moc: {
       enabled: true,

@@ -13,8 +13,8 @@
 import { ItemView, MarkdownView, Notice, TFile, type WorkspaceLeaf } from "obsidian";
 import { t } from "./i18n.ts";
 import { effectiveSettings, planVault } from "./runner.ts";
-import { todayIso } from "../core/settings.ts";
-import type { PlanOutput } from "../core/engine.ts";
+import { todayIso, type Settings } from "../core/settings.ts";
+import { sharedTopics, type PlanOutput } from "../core/engine.ts";
 import type VaultLinkerPlugin from "./main.ts";
 
 export const RELATED_VIEW_TYPE = "vault-linker-related";
@@ -25,6 +25,8 @@ const RECOMPUTE_DEBOUNCE_MS = 2000;
 export class RelatedView extends ItemView {
   private readonly plugin: VaultLinkerPlugin;
   private plan: PlanOutput | null = null;
+  /** 算 plan 时用的设置（文案标签取自它；秒开路径先用插件当前设置，重算后校准） */
+  private planS: Settings;
   private computing = false;
   private stale = false;
   /** 计算代次：计算期间 vault 又变了/又开了一次计算，旧结果作废 */
@@ -35,6 +37,7 @@ export class RelatedView extends ItemView {
   constructor(leaf: WorkspaceLeaf, plugin: VaultLinkerPlugin) {
     super(leaf);
     this.plugin = plugin;
+    this.planS = plugin.settings;
   }
 
   override getViewType(): string {
@@ -96,6 +99,7 @@ export class RelatedView extends ItemView {
     this.render();
     try {
       const s = await effectiveSettings(this.app, this.plugin.settings);
+      this.planS = s;
       const plan = await planVault(this.app, s, todayIso());
       // 计算期间 vault 又变了（或开始了新一轮计算）：这次结果已过期，稍后重算
       if (g !== this.gen || this.stale) {
@@ -144,6 +148,9 @@ export class RelatedView extends ItemView {
       const li = ul.createEl("li");
       const label = plan.titles.get(rel) ?? rel.replace(/\.md$/, "").split("/").pop() ?? rel;
       const a = li.createEl("a", { text: label, href: "#", cls: "vault-linker-related-link" });
+      // P0-2：每条后显示「为什么相关」——共享主题与摘要
+      const meta = this.relatedMeta(plan, file.path, rel);
+      if (meta) li.createDiv({ cls: "vault-linker-related-meta", text: meta });
       a.addEventListener("click", (ev) => {
         ev.preventDefault();
         const target = this.app.vault.getAbstractFileByPath(rel);
@@ -159,6 +166,18 @@ export class RelatedView extends ItemView {
         }
       });
     }
+  }
+
+  /** 「为什么相关」：共享主题 + 摘要，用中文句点连接；两者都空则返回 ""（不渲染） */
+  private relatedMeta(plan: PlanOutput, active: string, rel: string): string {
+    const parts: string[] = [];
+    const topics = sharedTopics(plan.docEntities, active, rel);
+    if (topics.length > 0) {
+      parts.push(this.planS.texts.relatedTopicsLabel + topics.join(this.planS.texts.relatedTopicsSep));
+    }
+    const summary = plan.summaries.get(rel) ?? "";
+    if (summary && summary !== this.planS.texts.noSummary) parts.push(summary);
+    return parts.join(" · ");
   }
 
   private renderError(msg: string): void {
