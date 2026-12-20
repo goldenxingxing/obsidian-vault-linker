@@ -14,7 +14,7 @@ import { appendEndBlock, stripEndBlock } from "../src/core/blocks.ts";
 import {
   hasFrontmatter, isOptedOut, parseFrontmatterTags,
 } from "../src/core/frontmatter.ts";
-import { cleanAlias, summaryOf, titleOf, wikilink, dedupeDisplays, shortestTargets, collapseDisplays } from "../src/core/text.ts";
+import { cleanAlias, summaryOf, titleOf, displayNames, wikilink, dedupeDisplays, shortestTargets, collapseDisplays } from "../src/core/text.ts";
 import { collectInScope, ensureDomains, globMatch, templatePaths, withRuntimeExcludes } from "../src/core/scope.ts";
 import { withOriginalEol } from "../src/core/text.ts";
 import { applyPlan } from "../tools/cli/apply.ts";
@@ -113,6 +113,11 @@ test("stripEndBlock 全局替换（多个区块都剥掉，JS 漏 g 标志就只
   assert.equal(stripEndBlock(two, "X"), "a\n");
 });
 
+test("stripEndBlock：分隔线与 START 之间夹空行也剥掉（旧版写法，否则每轮多叠一个区块）", () => {
+  const content = "正文\n\n---\n\n<!-- X:START -->\n1\n<!-- X:END -->\n";
+  assert.equal(stripEndBlock(content, "X"), "正文\n");
+});
+
 // ---------------------------------------------------------------- frontmatter
 
 test("hasFrontmatter / opt-out 只在 frontmatter 内生效", () => {
@@ -137,6 +142,19 @@ test("titleOf / summaryOf", () => {
   assert.equal(summaryOf("# 标题\n", Q), Q.texts.noSummary);
   // 摘要里 wikilink / markdown 链接转纯文本
   assert.equal(summaryOf("看 [[a/b|目标]] 和 [文字](http://x)\n", Q), "看 目标 和 文字");
+});
+
+test("displayNames：标题唯一用标题，标题被多篇共用退回文件名", () => {
+  const out = displayNames(
+    new Map([
+      ["日报/D-2026-09-21.md", "Kalinin"],
+      ["日报/D-2026-09-23.md", "Kalinin"],
+      ["研究/报告.md", "显式化组件 Ablation 报告"],
+    ]),
+  );
+  assert.equal(out.get("日报/D-2026-09-21.md"), "D-2026-09-21");
+  assert.equal(out.get("日报/D-2026-09-23.md"), "D-2026-09-23");
+  assert.equal(out.get("研究/报告.md"), "显式化组件 Ablation 报告");
 });
 
 test("summaryOf 跳过表格行 / 代码块 / 注释 / 分隔线，只留可读内容", () => {
@@ -981,7 +999,7 @@ test("dedupeDisplays：三条撞车也能各自区分", () => {
   assert.equal(out.get("c/Y.md"), "别的");
 });
 
-test("相关笔记区块：两条同 H1 的笔记都入选时加文件名后缀消歧", () => {
+test("相关笔记区块：两条同 H1 的笔记都入选时改用文件名（标题不唯一）", () => {
   const s = defaultSettings();
   const r = runOnce(
     {
@@ -993,8 +1011,10 @@ test("相关笔记区块：两条同 H1 的笔记都入选时加文件名后缀�
     s,
   );
   const block = r.files["小淳/方案.md"];
-  assert.ok(block.includes("[[D-2026-09-21|Kalinin（D-2026-09-21）]]"), block);
-  assert.ok(block.includes("[[D-2026-09-23|Kalinin（D-2026-09-23）]]"), block);
+  // 标题被两篇共用 → 显示名退回文件名；显示名与链接目标相同，省掉竖线后的别名
+  assert.ok(block.includes("[[D-2026-09-21]]"), block);
+  assert.ok(block.includes("[[D-2026-09-23]]"), block);
+  assert.ok(!block.includes("|Kalinin"), block);
 });
 
 test("相关笔记区块：只有一条 Kalinin 时去掉与目标重复的后缀", () => {
@@ -1027,7 +1047,7 @@ test("相关笔记区块：没有同名条目时输出不带后缀（保持原�
   assert.ok(!block.includes("（"), block);
 });
 
-test("索引页：同一小节里两条同 H1 的笔记加后缀消歧", () => {
+test("索引页：同一小节里两条同 H1 的笔记用文件名区分", () => {
   const s = defaultSettings();
   const r = autoRun(
     {
@@ -1039,8 +1059,9 @@ test("索引页：同一小节里两条同 H1 的笔记加后缀消歧", () => {
     s,
   );
   const page = r.moc.get("_moc/日报.md") as string;
-  assert.ok(page.includes("[[D-2026-09-21|Kalinin（D-2026-09-21）]]"), page);
-  assert.ok(page.includes("[[D-2026-09-23|Kalinin（D-2026-09-23）]]"), page);
+  assert.ok(page.includes("[[D-2026-09-21]]"), page);
+  assert.ok(page.includes("[[D-2026-09-23]]"), page);
+  assert.ok(!page.includes("Kalinin"), page);
 });
 
 test("shortestTargets：文件名唯一就只写文件名", () => {

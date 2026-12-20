@@ -14,12 +14,33 @@ export function cleanAlias(s: string): string {
   return pyStrip(s.replace(/\|/g, "/").replace(/\[/g, " ").replace(/\]/g, " "));
 }
 
+/** 笔记名：rel 的文件名去掉 `.md` */
+export function nameOf(rel: string): string {
+  return pyBasename(rel).slice(0, -3);
+}
+
 /** 标题：正文（剥掉 frontmatter 与托管区块后）第一个 `# xxx`，否则文件名去 .md */
 export function titleOf(content: string, rel: string, s: Settings): string {
   const body = bodyWithoutFm(stripAllBlocks(content, s), s);
   const m = TITLE_RE.exec(body);
   if (m) return cleanAlias(m[1]);
-  return pyBasename(rel).slice(0, -3);
+  return nameOf(rel);
+}
+
+/**
+ * 显示名：标题能唯一定位这篇笔记时才用标题，否则退回文件名。
+ *
+ * `titleOf` 取的是正文第一个 `# xxx`，它常常只是正文里的一个小节名而不是文档标题——
+ * 本库里 108 篇日报的首个一级标题都是「Kalinin」、103 篇结果汇总都是「防护层参数扫描汇总」。
+ * 这种被多篇共用的标题当显示名没有辨识度（链接会全变成「Kalinin」），所以标题撞车时
+ * 改用文件名（`D-2026-07-29`）；文件名再撞由 dedupeDisplays 往上补目录段。
+ */
+export function displayNames(titles: ReadonlyMap<string, string>): Map<string, string> {
+  const count = new Map<string, number>();
+  for (const t of titles.values()) count.set(t, (count.get(t) ?? 0) + 1);
+  const out = new Map<string, string>();
+  for (const [rel, t] of titles) out.set(rel, (count.get(t) ?? 0) === 1 ? t : nameOf(rel));
+  return out;
 }
 
 /** 分隔线：整行只有 `-` / `_` / `*`（CommonMark 要求 ≥3 个） */
@@ -152,7 +173,8 @@ export function wikilink(rel: string, display?: string): string {
 
 /** 同上，但 target 已去扩展名（shortestTargets 的产物用它，避免二次截断） */
 export function wikilinkT(target: string, display?: string): string {
-  if (display) return `[[${target}|${cleanAlias(display)}]]`;
+  // 显示名与链接目标一模一样时省掉竖线后的别名（`[[D-2026-07-29|D-2026-07-29]]` → `[[D-2026-07-29]]`）
+  if (display && cleanAlias(display) !== target) return `[[${target}|${cleanAlias(display)}]]`;
   return `[[${target}]]`;
 }
 

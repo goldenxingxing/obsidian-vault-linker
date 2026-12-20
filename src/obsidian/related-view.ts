@@ -14,6 +14,7 @@ import { ItemView, MarkdownView, Notice, TFile, type WorkspaceLeaf } from "obsid
 import { t } from "./i18n.ts";
 import { effectiveSettings, planVault } from "./runner.ts";
 import { todayIso, type Settings } from "../core/settings.ts";
+import { dedupeDisplays, nameOf } from "../core/text.ts";
 import { sharedTopics, type PlanOutput } from "../core/engine.ts";
 import type VaultLinkerPlugin from "./main.ts";
 
@@ -138,15 +139,19 @@ export class RelatedView extends ItemView {
       return;
     }
 
-    const title = plan.titles.get(file.path) ?? file.basename;
+    // 标题栏用文件名，不用正文首个一级标题：那个标题常常只是正文里的一个小节名
+    // （本库 108 篇日报的首个一级标题都是「Kalinin」），拿它当笔记名会读成「Kalinin 的相关笔记」
+    const name = file.basename;
     el.createEl("p", {
       cls: "vault-linker-related-heading",
-      text: t(`「${title}」的相关笔记：`, `Related to “${title}”:`),
+      text: t(`「${name}」的相关笔记：`, `Related to “${name}”:`),
     });
     const ul = el.createEl("ul", { cls: "vault-linker-related-list" });
+    // 列表显示名同引擎：标题唯一用标题，标题被多篇共用用文件名；面板内文件名再撞则补目录段
+    const labels = dedupeDisplays(list, (rel) => plan.labels.get(rel) ?? nameOf(rel));
     for (const rel of list) {
       const li = ul.createEl("li");
-      const label = plan.titles.get(rel) ?? rel.replace(/\.md$/, "").split("/").pop() ?? rel;
+      const label = labels.get(rel) ?? nameOf(rel);
       const a = li.createEl("a", { text: label, href: "#", cls: "vault-linker-related-link" });
       // P0-2：每条后显示「为什么相关」——共享主题与摘要
       const meta = this.relatedMeta(plan, file.path, rel);

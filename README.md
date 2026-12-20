@@ -54,6 +54,8 @@ At the end of a note:
 <!-- AUTO-LINKS:END -->
 ```
 
+The link text is the note's title (its first top-level heading). When several notes share the same title — daily notes whose first heading is the same word, for example — the file name is used instead (`[[D-2026-09-21]]`), so the links stay tellable apart.
+
 And one index page per top-level folder in `_moc/`, with subfolders as sections, plus a home page (`Home`).
 Notes in the vault root are listed on `Other notes`:
 

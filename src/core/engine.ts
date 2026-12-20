@@ -13,7 +13,7 @@ import type { DomainRule, Settings } from "./settings.ts";
 import { pySort } from "./pycompat.ts";
 import { classify } from "./classify.ts";
 import { collectInScope } from "./scope.ts";
-import { titleOf, summaryOf, wikilink, wikilinkT, fillTemplate, dedupeDisplays, shortestTargets, collapseDisplays } from "./text.ts";
+import { titleOf, summaryOf, displayNames, wikilink, wikilinkT, fillTemplate, dedupeDisplays, shortestTargets, collapseDisplays } from "./text.ts";
 import { appendEndBlock, blockSeparator, stripAllBlocks } from "./blocks.ts";
 import { isOptedOut, isPluginDataFile } from "./frontmatter.ts";
 import { buildEntityMatchers, entitiesOf, entitySourceDoc, entityText, pathSegmentsOf, type EntityMatcher } from "./entities.ts";
@@ -88,6 +88,8 @@ export interface PlanOutput {
   autolinks: Map<string, string[]>;
   /** 每篇在范围笔记的标题（显示用，含别名/文件名回退）——供只读视图显示 */
   titles: Map<string, string>;
+  /** 每篇在范围笔记的显示名：标题唯一时用标题，标题被多篇共用时用文件名（见 text.ts displayNames） */
+  labels: Map<string, string>;
   /** 每篇在范围笔记命中的实体集——供只读视图算「为什么相关」的共享主题 */
   docEntities: Map<string, Set<string>>;
   /** 每篇在范围笔记的摘要（正文第一个可读行）——供只读视图显示 */
@@ -162,6 +164,8 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     titles.set(rel, titleOf(c, rel, s));
     summaries.set(rel, summaryOf(c, s));
   }
+  // 显示名：标题只是正文里的小节名时（多篇笔记共用一个 `# xxx`）退回文件名
+  const labels = displayNames(titles);
 
   // ---- F3 实体与互链打分
   const srcDocs = rels.map((rel) =>
@@ -217,7 +221,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     // 关掉索引页时不链过去：那一页不会生成，链接会失效
     if (s.moc.enabled) body += fillTemplate(s.texts.relatedNavLine, { link: wikilink(mocPath(dom, s)) }) + "\n";
     const targets = autolinks.get(rel) as string[];
-    const displays = collapseDisplays(targets, dedupeDisplays(targets, (t) => titles.get(t) ?? ""), linkShort);
+    const displays = collapseDisplays(targets, dedupeDisplays(targets, (t) => labels.get(t) ?? ""), linkShort);
     for (const t of targets) {
       let line = fillTemplate(s.texts.relatedEntryLine, { link: wikilinkT(linkShort.get(t) ?? t.replace(/\.md$/, ""), displays.get(t)) });
       // P0-2：可选显示「为什么相关」——共享主题与摘要。默认关，保持既有区块逐字节不变（幂等基线）。
@@ -277,7 +281,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     domainCounts.set(d.id, list.length);
     mocReport.push({ id: d.id, name: d.name, count: list.length });
     if (s.moc.enabled) {
-      putMoc(mocPath(d, s), buildMoc(d, list, { titles, summaries, today: input.today, targets: linkShort }, s));
+      putMoc(mocPath(d, s), buildMoc(d, list, { titles: labels, summaries, today: input.today, targets: linkShort }, s));
     }
   }
   if (s.moc.enabled) putMoc(homePath(s), buildHome(domainCounts, input.today, s));
@@ -361,6 +365,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     matchers,
     autolinks,
     titles,
+    labels,
     docEntities,
     summaries,
   };

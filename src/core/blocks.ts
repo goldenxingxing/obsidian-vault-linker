@@ -21,8 +21,13 @@ const LEGACY_SOURCE_TAG = "SOURCE-LINK";
 /** 结尾型区块（追加在文档末尾）：AUTO-LINKS */
 export function stripEndBlock(content: string, rawTag: string): string {
   const tag = pyReEscape(rawTag);
-  // 分隔线平时是 ---；笔记以 --- 开头又没有闭合时用 ***（见 blockSeparator）
-  const re = new RegExp(`\\n?(?:---|\\*\\*\\*)\\n<!-- ${tag}:START -->[\\s\\S]*?<!-- ${tag}:END -->\\n?`, "g");
+  // 分隔线平时是 ---；笔记以 --- 开头又没有闭合时用 ***（见 blockSeparator）。
+  // 分隔线与 START 之间允许夹空行：旧版工具写过 `---` 后跟一个空行的形式，
+  // 只认 `---\n<!--` 会让那种区块永远剥不掉，每轮在文件里多叠一个。
+  const re = new RegExp(
+    `\\n?(?:---|\\*\\*\\*)[ \\t]*(?:\\n[ \\t]*)*\\n?<!-- ${tag}:START -->[\\s\\S]*?<!-- ${tag}:END -->[ \\t]*\\n?`,
+    "g",
+  );
   return content.replace(re, "");
 }
 
