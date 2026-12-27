@@ -18,7 +18,7 @@ import { appendEndBlock, blockSeparator, stripAllBlocks } from "./blocks.ts";
 import { isOptedOut, isPluginDataFile } from "./frontmatter.ts";
 import { buildEntityMatchers, entitiesOf, entitySourceDoc, entityText, pathSegmentsOf, type EntityMatcher } from "./entities.ts";
 import { EntityIndex } from "./multimatch.ts";
-import { buildPostings, computeDf, linkTargets, weightMap } from "./score.ts";
+import { buildPostings, computeDf, linkTargets, weightDfMap, weightMap } from "./score.ts";
 import { allDomains, buildHome, buildMoc, homePath, isForeignMoc, mocPath } from "./moc.ts";
 import { checkLinks } from "./verify.ts";
 
@@ -36,6 +36,12 @@ export interface EngineInput {
   excludedCount?: number;
   /** 当前 _moc/*.md 的内容（这些文件在扫描范围之外，需单独读取） */
   mocContents?: ReadonlyMap<string, string>;
+  /**
+   * 可选的阶段计时回调：每完成一个阶段调用一次（阶段名, 该阶段毫秒）。
+   * 不传则零开销、输出不变（bench / 性能回归门槛用）。
+   * 配合同步驱动（planRun）计时才准确：异步驱动 yield 的等待时间会记进当前阶段。
+   */
+  onPhase?: (name: string, ms: number) => void;
 }
 
 export interface EntityUsage {
@@ -133,8 +139,22 @@ export function planRun(input: EngineInput): PlanOutput {
  * 异步驱动（window.setTimeout，弹窗窗口作用域正确）在 obsidian/runner.ts，
  * Node 侧驱动在 tools/cli 与 tests 各自实现，本文件不碰任何定时器。
  */
+/** 阶段计时用高精度时钟（仅传入 onPhase 时调用；Node 与 Obsidian 渲染进程都有 performance） */
+function clock(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
 export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void> {
   const s = input.settings;
+  // 阶段计时：onPhase 未传时全是空操作，不影响任何计算与输出
+  const onPhase = input.onPhase;
+  let phaseAt = onPhase ? clock() : 0;
+  const lap = (name: string): void => {
+    if (!onPhase) return;
+    const now = clock();
+    onPhase(name, now - phaseAt);
+    phaseAt = now;
+  };
   // 其他插件的数据文件（Excalidraw、Kanban）不当笔记处理：不写入，也不参与互链
   const pluginFiles = s.scan.skipPluginFiles
     ? [...input.contents].filter(([rel, c]) => isPluginDataFile(rel, c)).map(([rel]) => rel)
@@ -142,6 +162,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
   const skip = new Set(pluginFiles);
   const rels = pySort([...input.contents.keys()].filter((rel) => !skip.has(rel)));
   const warnings: string[] = [];
+  lap("setup");
 
   // ---- F1 领域归类
   const domains = new Map<string, string>();
@@ -155,6 +176,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
 
   const domainById = new Map<string, DomainRule>();
   for (const d of allDomains(s)) domainById.set(d.id, d);
+  lap("classify");
 
   // ---- 标题 / 摘要
   const titles = new Map<string, string>();
@@ -166,6 +188,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
   }
   // 显示名：标题只是正文里的小节名时（多篇笔记共用一个 `# xxx`）退回文件名
   const labels = displayNames(titles);
+  lap("titles+summaries");
 
   // ---- F3 实体与互链打分
   const srcDocs = rels.map((rel) =>
@@ -176,6 +199,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
   // 实体多时一次扫描匹配全部实体（结果与逐个正则相同，见 multimatch.ts）；
   // 只有几十个时逐个正则更快
   const index = matchers.length > ENTITY_INDEX_MIN ? new EntityIndex(matchers) : null;
+  lap("matchers");
   const docEntities = new Map<string, Set<string>>();
   for (let i = 0; i < rels.length; i++) {
     const rel = rels[i];
@@ -193,19 +217,38 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
       for (const seg of pathSegmentsOf(rel, s)) set.add(seg);
     }
   }
+  lap("entity-match");
   const df = computeDf(docEntities);
   const postings = buildPostings(docEntities);
+  // ---- 实体使用情况（清理无效词 / 发现过泛词）。算在打分前：开启 excludeTooBroad 时
+  // 过泛实体不参与打分（默认关 → 既有输出不变）
+  const entityUsage: EntityUsage[] = matchers.map((m) => ({
+    term: m.term,
+    source: m.source,
+    df: df.get(m.term) ?? 0,
+  }));
+  const unusedEntities = entityUsage.filter((x) => x.df === 0).map((x) => x.term);
+  const broadThreshold = Math.max(1, Math.floor(rels.length * 0.8));
+  const tooBroadEntities = entityUsage.filter((x) => x.df >= broadThreshold).map((x) => x.term);
+  lap("df+postings");
   // 链接目标缩短：文件名全 vault 唯一就只写文件名，撞了往上补目录段（universe 含排除目录，防抢占）
   const linkShort = shortestTargets(
     rels,
     input.allFiles.filter((f) => f.toLowerCase().endsWith(".md")),
   );
+  lap("shortest-targets");
+  // 打分权重表 weight/df 一次算完（rankRelated 内层循环只查一次表）
+  const wdf = weightDfMap(df, weights);
+  const excludeTooBroad = s.related.excludeTooBroad && tooBroadEntities.length > 0
+    ? new Set(tooBroadEntities)
+    : undefined;
   const autolinks = new Map<string, string[]>();
   for (let i = 0; i < rels.length; i++) {
     const rel = rels[i];
-    autolinks.set(rel, linkTargets(rel, rels, docEntities, domains, df, weights, s, postings));
+    autolinks.set(rel, linkTargets(rel, rels, docEntities, domains, df, weights, s, postings, wdf, excludeTooBroad));
     if (i % YIELD_EVERY === YIELD_EVERY - 1) yield;
   }
+  lap("linkTargets");
 
   const fileSet = new Set(input.allFiles);
 
@@ -249,6 +292,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     if (out !== orig) changedDocs.push(rel);
     autoLinkTotal += (autolinks.get(rel) as string[]).length;
   }
+  lap("transform");
 
   // ---- F2 MOC
   const domainRels = new Map<string, string[]>();
@@ -301,6 +345,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     if (old !== null && sameExceptDate(old, mc, input.today)) continue;
     mocChanges.set(mp, { old, new: mc });
   }
+  lap("moc");
 
   // ---- 链接有效性（F6）
   const contentsAfter = new Map(newContents);
@@ -312,16 +357,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     input.allFiles,
     s,
   );
-
-  // ---- 实体使用情况（通用化：清理无效词 / 发现过泛词）
-  const entityUsage: EntityUsage[] = matchers.map((m) => ({
-    term: m.term,
-    source: m.source,
-    df: df.get(m.term) ?? 0,
-  }));
-  const unusedEntities = entityUsage.filter((x) => x.df === 0).map((x) => x.term);
-  const broadThreshold = Math.max(1, Math.floor(rels.length * 0.8));
-  const tooBroadEntities = entityUsage.filter((x) => x.df >= broadThreshold).map((x) => x.term);
+  lap("checkLinks");
 
   // ---- 待写入
   const writes = new Map<string, string>();
@@ -350,6 +386,7 @@ export function* planSteps(input: EngineInput): Generator<void, PlanOutput, void
     unusedEntities,
     tooBroadEntities,
   };
+  lap("report");
 
   return {
     report,

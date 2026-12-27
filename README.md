@@ -208,6 +208,20 @@ Measured with titles and tags as entities (every run recomputes the whole vault)
 Topic matching scans each note once for all entities (Aho-Corasick), and ranking compares only notes that share
 a topic. On large vaults with automatic runs, a longer quiet period in the settings keeps runs infrequent.
 
+A reproducible synthetic benchmark — `node tools/bench.ts --notes 3000` — generates a deterministic vault and
+prints per-phase timings for a cold run (blocks and index pages all new) and a warm run (nothing to write).
+Baseline on an Apple Silicon Mac (Node 26, seed 42, ~1,200 chars per note):
+
+| Notes | Cold run | Warm run | Ranking (`linkTargets`) |
+|---|---|---|---|
+| 1,000 | 0.24 s | 0.23 s | 0.19 s |
+| 3,000 | 1.87 s | 1.85 s | 1.71 s |
+| 6,000 | 7.79 s | 7.69 s | 7.48 s |
+
+`--hot K` adds K topics to every note (even one that appears in every note) to stress the worst-case ranking
+load, and `--exclude-too-broad` turns on that setting; `--json` prints the numbers for scripts. The benchmark
+measures the pure core only; reading and writing files in Obsidian is not included.
+
 ## Commands
 
 | Command | What it does |
@@ -245,6 +259,7 @@ npm install
 npm run typecheck
 npm test            # run directly by Node (22.18+)
 npm run build       # main.js
+node tools/bench.ts --notes 3000   # synthetic vault, per-phase timing baseline
 ```
 
 - `src/core/` is the engine: pure functions with no Obsidian dependency, so it runs in Node for tests and the CLI.

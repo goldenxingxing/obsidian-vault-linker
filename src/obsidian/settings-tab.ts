@@ -45,7 +45,7 @@ function pollFor(quietSec: number): number {
 }
 
 /** control 定义的扁平键（多数字段在 settings 里是嵌套的，读写都经手这两个重写） */
-type ControlKey = "autoUpdate" | "quietPeriodSec" | "relatedTopN" | "relatedShowTopics" | "relatedShowSummary" | "mocEnabled" | "fromPaths" | "fromPathNames";
+type ControlKey = "autoUpdate" | "quietPeriodSec" | "relatedTopN" | "relatedShowTopics" | "relatedShowSummary" | "relatedExcludeTooBroad" | "mocEnabled" | "fromPaths" | "fromPathNames";
 
 export class LinkerSettingTab extends PluginSettingTab {
   private plugin: VaultLinkerPlugin;
@@ -97,6 +97,8 @@ export class LinkerSettingTab extends PluginSettingTab {
         return this.s.related.showTopics;
       case "relatedShowSummary":
         return this.s.related.showSummary;
+      case "relatedExcludeTooBroad":
+        return this.s.related.excludeTooBroad;
       case "mocEnabled":
         return this.s.moc.enabled;
       case "fromPaths":
@@ -132,6 +134,9 @@ export class LinkerSettingTab extends PluginSettingTab {
         break;
       case "relatedShowSummary":
         this.s.related.showSummary = Boolean(value);
+        break;
+      case "relatedExcludeTooBroad":
+        this.s.related.excludeTooBroad = Boolean(value);
         break;
       case "mocEnabled":
         this.s.moc.enabled = Boolean(value);
@@ -209,6 +214,12 @@ export class LinkerSettingTab extends PluginSettingTab {
         name: t("在相关链接后显示摘要", "Show summary after related links"),
         desc: t("每条相关笔记后加上它的第一行摘要。", "After each related note, add its first-line summary."),
         control: { type: "toggle", key: "relatedShowSummary" },
+      },
+      {
+        name: t("忽略过泛主题", "Ignore overly common topics"),
+        desc: t("出现在 80% 及以上笔记里的主题词（如每天都打卡的标签）不参与相关度打分。",
+          "Topics that appear in 80% or more of your notes (such as a tag on every note) no longer count towards relatedness."),
+        control: { type: "toggle", key: "relatedExcludeTooBroad" },
       },
       {
         name: t("索引页", "Index pages"),

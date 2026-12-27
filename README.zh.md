@@ -182,6 +182,19 @@ Vault Linker 在笔记之上维护一层「链接」：给 vault 的每个领域
 主题匹配对每篇笔记只扫一遍（Aho-Corasick 多模式匹配），排序只比较共享主题的笔记。大 vault 开自动运行时，
 可以在设置里把静默期调长，减少运行次数。
 
+可复现的合成基准 `node tools/bench.ts --notes 3000`：生成确定性 vault，打印冷运行（区块与索引页全部新建）
+与热运行（稳态、零改动）的分阶段耗时。Apple Silicon Mac（Node 26、seed 42、每篇约 1200 字符）实测基线：
+
+| 篇数 | 冷运行 | 热运行 | 其中排序（`linkTargets`） |
+|---|---|---|---|
+| 1,000 | 0.24 秒 | 0.23 秒 | 0.19 秒 |
+| 3,000 | 1.87 秒 | 1.85 秒 | 1.71 秒 |
+| 6,000 | 7.79 秒 | 7.69 秒 | 7.48 秒 |
+
+`--hot K` 把 K 个主题塞进每篇笔记（即使某主题每篇都有），压测最坏情况下的排序负载；
+`--exclude-too-broad` 打开「忽略过泛主题」配置；`--json` 输出给脚本读。基准只量纯 core，
+不含 Obsidian 的读写盘 IO。
+
 ## 命令
 
 | 命令 | 作用 |
@@ -217,6 +230,7 @@ npm install
 npm run typecheck
 npm test            # Node（22.18+）直接运行
 npm run build       # 生成 main.js
+node tools/bench.ts --notes 3000   # 合成 vault，分阶段耗时基线
 ```
 
 - `src/core/` 是引擎：纯函数，不依赖 Obsidian，测试和命令行都直接用它。

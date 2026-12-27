@@ -134,6 +134,8 @@ export interface Settings {
     showTopics: boolean;
     /** 文末托管区块里每条相关笔记后显示摘要（默认关，保持既有区块不变） */
     showSummary: boolean;
+    /** 过泛实体（df ≥ 80% 文档）不参与相关度打分（默认关，保持既有输出不变） */
+    excludeTooBroad: boolean;
   };
 
   moc: {
@@ -379,6 +381,7 @@ export function defaultSettings(): Settings {
       blockTag: "AUTO-LINKS",
       showTopics: false,
       showSummary: false,
+      excludeTooBroad: false,
     },
     moc: {
       enabled: true,

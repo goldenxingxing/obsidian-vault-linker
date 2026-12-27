@@ -29,8 +29,19 @@ import {
 import { homePath, isForeignMoc, mocPath, safeDirPath, safeFileName } from "../src/core/moc.ts";
 import { domainsToText, entitiesToText, textToDomains, textToEntities } from "../src/core/config-text.ts";
 import type { DomainRule } from "../src/core/settings.ts";
-import { computeDf, rankRelated } from "../src/core/score.ts";
+import { buildPostings, computeDf, rankRelated, weightDfMap } from "../src/core/score.ts";
 import { buildEntityMatchers, entitiesOf, entityText, matcherFallbackHit } from "../src/core/entities.ts";
+
+/** 测试用确定性随机（xorshift32） */
+function mulberry32Like(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a ^= a << 13;
+    a ^= a >>> 17;
+    a ^= a << 5;
+    return (a >>> 0) / 4294967296;
+  };
+}
 
 const Q = samplePreset();
 const TODAY = "2026-09-24";
@@ -312,6 +323,33 @@ test("只读视图数据：planRun 暴露 autolinks 与 titles（与托管区块
   assert.ok(aLinks.length <= Q.related.topN);
 });
 
+test("onPhase 阶段计时：不改变输出，按顺序收到全部阶段", () => {
+  const files: Record<string, string> = {
+    "eng/a.md": "# A 文档\n\n关于 API 与缓存的说明。\n",
+    "eng/b.md": "# B 文档\n\n同样讨论 API 与缓存。\n",
+    "reviews/c.md": "# C 文档\n\n与 API 无关，只谈评审流程。\n",
+  };
+  const { contents, allFiles } = makeVault(files);
+  const base = planRun({ settings: Q, today: TODAY, allFiles, contents });
+  const seen: string[] = [];
+  const timed = planRun({
+    settings: Q, today: TODAY, allFiles, contents,
+    onPhase: (name, ms) => {
+      seen.push(name);
+      assert.ok(ms >= 0, `阶段 ${name} 的耗时不应为负`);
+    },
+  });
+  assert.deepEqual(seen, [
+    "setup", "classify", "titles+summaries", "matchers", "entity-match", "df+postings",
+    "shortest-targets", "linkTargets", "transform", "moc", "checkLinks", "report",
+  ]);
+  // 传不传 onPhase，输出必须一致
+  assert.deepEqual(timed.changedDocs, base.changedDocs);
+  assert.deepEqual(timed.newContents, base.newContents);
+  assert.deepEqual(timed.mocChanges, base.mocChanges);
+  assert.deepEqual(timed.report, base.report);
+});
+
 test("P0-2：暴露 docEntities/summaries；showTopics/showSummary 控制区块（默认关逐字节不变）", () => {
   const files: Record<string, string> = {
     "eng/a.md": "# A 文档\n\n关于 API 与缓存的说明。\n",
@@ -550,6 +588,108 @@ test("打分并列（<1e-12 相对差）按路径排序，不受浮点求和顺�
   const weights = new Map<string, number>([["e1", 1], ["e2", 1 + 2 ** -52]]); // b 高 1 ULP
   const r = rankRelated("target.md", ["target.md", "a.md", "b.md"], docEntities, domains, df, weights, s);
   assert.deepEqual(r.map((x) => x.rel), ["a.md", "b.md"], "1 ULP 差异视为并列 → 按路径排序");
+});
+
+test("P0-2：新累加实现与旧参考实现（取交集 + pySort + 求和）逐位一致（随机对照）", () => {
+  // 旧实现的逐字参考：按 docEntities 插入顺序遍历 mine，共享实体 pySort 后按序累加
+  const legacy = (
+    rel: string,
+    docEntities: ReadonlyMap<string, Set<string>>,
+    domains: ReadonlyMap<string, string>,
+    df: ReadonlyMap<string, number>,
+    weights: ReadonlyMap<string, number>,
+    ss: Settings,
+  ) => {
+    const mine = docEntities.get(rel);
+    if (!mine || mine.size === 0) return [];
+    const postings = buildPostings(docEntities);
+    const sharedBy = new Map<string, string[]>();
+    for (const e of mine) {
+      for (const other of postings.get(e) ?? []) {
+        if (other === rel) continue;
+        const list = sharedBy.get(other);
+        if (list) list.push(e);
+        else sharedBy.set(other, [e]);
+      }
+    }
+    const ranked: Array<{ rel: string; score: number; q: number }> = [];
+    for (const [other, shared] of sharedBy) {
+      const sorted = pySort(shared);
+      let score = 0;
+      for (const e of sorted) score += (weights.get(e) ?? 1) / (df.get(e) ?? 1);
+      if (domains.get(other) === domains.get(rel)) score *= ss.related.sameDomainBoost;
+      if (score <= ss.related.minScore) continue;
+      ranked.push({ rel: other, score, q: score === 0 ? 0 : Number(score.toPrecision(12)) });
+    }
+    const before = (a: { q: number; rel: string }, b: { q: number; rel: string }): boolean =>
+      a.q > b.q || (a.q === b.q && pyCompare(a.rel, b.rel) < 0);
+    ranked.sort((a, b) => (before(a, b) ? -1 : before(b, a) ? 1 : 0));
+    return ranked.map(({ rel: r, score }) => ({ rel: r, score }));
+  };
+
+  const rand = mulberry32Like(20261226);
+  const terms = ["alpha", "beta-gamma", "缓存", "调度", "设计", "zeta", "eta", "theta"];
+  for (let trial = 0; trial < 60; trial++) {
+    const n = 3 + Math.floor(rand() * 12);
+    const rels: string[] = [];
+    const docEntities = new Map<string, Set<string>>();
+    const domains = new Map<string, string>();
+    for (let i = 0; i < n; i++) {
+      const rel = `d${i}/note-${String(i).padStart(2, "0")}.md`;
+      rels.push(rel);
+      const set = new Set<string>();
+      for (const t of terms) if (rand() < 0.35) set.add(t);
+      docEntities.set(rel, set);
+      domains.set(rel, rand() < 0.5 ? "a" : "b");
+    }
+    const df = computeDf(docEntities);
+    const weights = new Map<string, number>();
+    for (const t of terms) weights.set(t, 0.5 + rand() * 2);
+    const ss = defaultSettings();
+    ss.related.sameDomainBoost = 1 + rand();
+    ss.related.minScore = rand() < 0.2 ? 0.2 : 0;
+    const postings = buildPostings(docEntities);
+    for (const rel of rels) {
+      const oldRes = legacy(rel, docEntities, domains, df, weights, ss);
+      const newRes = rankRelated(rel, rels, docEntities, domains, df, weights, ss, postings);
+      assert.deepEqual(newRes, oldRes, `trial ${trial} ${rel}`);
+    }
+  }
+});
+
+test("P0-2：预计算权重表与现算一致；excludeTooBroad 只影响打分、不改报告", () => {
+  // ---- weightDfMap：显式传入与内部现算结果逐项相同
+  const s = defaultSettings();
+  const docEntities = new Map<string, Set<string>>([
+    ["target.md", new Set(["e1", "e2"])],
+    ["a.md", new Set(["e1", "e2"])],
+    ["b.md", new Set(["e2"])],
+  ]);
+  const df = computeDf(docEntities);
+  const domains = new Map([["target.md", "d"], ["a.md", "d"], ["b.md", "x"]]);
+  const weights = new Map<string, number>([["e1", 2], ["e2", 1]]);
+  const rels = [...docEntities.keys()];
+  const lazy = rankRelated("target.md", rels, docEntities, domains, df, weights, s);
+  const fast = rankRelated("target.md", rels, docEntities, domains, df, weights, s, undefined, Infinity, weightDfMap(df, weights));
+  assert.deepEqual(fast, lazy);
+
+  // ---- excludeTooBroad：4 篇里 API 命中 4 篇（≥ floor(4*0.8)=3 → 过泛），缓存命中 2 篇
+  const files: Record<string, string> = {
+    "eng/a.md": "# A\n\nAPI 缓存 说明\n",
+    "eng/b.md": "# B\n\nAPI 缓存 说明\n",
+    "eng/c.md": "# C\n\nAPI 说明\n",
+    "eng/d.md": "# D\n\nAPI 说明\n",
+  };
+  const off = runOnce(files, new Map(), Q);
+  const on = runOnce(files, new Map(), mergeSettings(Q, { related: { excludeTooBroad: true } }));
+  // 报告里的过泛词不变（开关只影响打分）
+  assert.deepEqual(on.out.report.tooBroadEntities, off.out.report.tooBroadEntities);
+  assert.ok(off.out.report.tooBroadEntities.includes("API"));
+  // 关：a 连 b（API+缓存）也连 c、d（只共享过泛的 API）
+  const offTargets = off.out.autolinks.get("eng/a.md") as string[];
+  assert.ok(offTargets.includes("eng/b.md") && offTargets.includes("eng/c.md") && offTargets.includes("eng/d.md"));
+  // 开：过泛的 API 不参与打分 → a 只剩共享「缓存」的 b
+  assert.deepEqual(on.out.autolinks.get("eng/a.md"), ["eng/b.md"]);
 });
 
 // ---------------------------------------------------------------- 给别人用：首次安装与已有文件

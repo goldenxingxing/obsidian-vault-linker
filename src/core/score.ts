@@ -61,7 +61,11 @@ export function buildPostings(docEntities: ReadonlyMap<string, Set<string>>): Ma
   return p;
 }
 
-/** 单篇文档的相关文档排序（全量、未截断） */
+/** 单篇文档的相关文档排序（全量、未截断）
+ *
+ * @param wdf     预计算的实体权重表（{@link weightDfMap}，一次 plan 算一次）。不传则内部现算。
+ * @param exclude 不参与打分的实体（开启 related.excludeTooBroad 时为过泛实体）。
+ */
 export function rankRelated(
   rel: string,
   rels: readonly string[],
@@ -72,30 +76,32 @@ export function rankRelated(
   s: Settings,
   postings: Postings = buildPostings(new Map(rels.map((r) => [r, docEntities.get(r) ?? new Set<string>()]))),
   limit = Infinity,
+  wdf?: ReadonlyMap<string, number>,
+  exclude?: ReadonlySet<string>,
 ): ScoredTarget[] {
   const mine = docEntities.get(rel);
   if (!mine || mine.size === 0) return [];
-  // 与 rel 共享至少一个实体的文档 → 共享的实体
-  const sharedBy = new Map<string, string[]>();
-  for (const e of mine) {
+  const weightsByDf = wdf ?? weightDfMap(df, weights);
+  // 先把自己的实体按 code point 排序一次：每个候选的 shared 列表因此天然按 code point 升序，
+  // 省掉逐候选 pySort（结果与「取交集再排序」逐位相同，浮点求和顺序也不变，确定性保持）。
+  const mineSorted = pySort(exclude ? [...mine].filter((e) => !exclude.has(e)) : [...mine]);
+  if (mineSorted.length === 0) return [];
+  // 直接按 mineSorted 的顺序累加每个候选的得分：同一个候选的累加顺序 = 共享实体按 code point
+  // 排序后的顺序（与「取交集 → pySort → Σ」逐位相同，浮点求和顺序不变，确定性保持）；
+  // 不再为每个候选存一份 shared 数组，也省掉第二遍循环。
+  const scores = new Map<string, number>();
+  for (const e of mineSorted) {
+    const w = weightsByDf.get(e) ?? weightOf(e, weights) / (df.get(e) ?? 1);
     for (const other of postings.get(e) ?? []) {
       if (other === rel) continue;
-      const list = sharedBy.get(other);
-      if (list) list.push(e);
-      else sharedBy.set(other, [e]);
+      scores.set(other, (scores.get(other) ?? 0) + w);
     }
   }
   // 排序键：量化后的得分降序、路径升序（全序）。量化每个候选只算一次
   const before = (a: Ranked, b: Ranked): boolean => a.q > b.q || (a.q === b.q && pyCompare(a.rel, b.rel) < 0);
   const out: Ranked[] = [];
-  for (const [other, shared] of sharedBy) {
-    // 固定按 code point 排序后求和（确定性；见文件头说明）
-    const sorted = pySort(shared);
-    let score = 0;
-    for (const e of sorted) {
-      const d = df.get(e) ?? 1;
-      score += weightOf(e, weights) / d;
-    }
+  for (const [other, base] of scores) {
+    let score = base;
     if (domains.get(other) === domains.get(rel)) score *= s.related.sameDomainBoost;
     if (score <= s.related.minScore) continue;
     const item: Ranked = { rel: other, score, q: quantize(score) };
@@ -124,15 +130,24 @@ export function linkTargets(
   weights: ReadonlyMap<string, number>,
   s: Settings,
   postings?: Postings,
+  wdf?: ReadonlyMap<string, number>,
+  exclude?: ReadonlySet<string>,
 ): string[] {
   if (!s.related.enabled) return [];
   const n = Math.max(0, Math.floor(s.related.topN));
   if (n === 0) return [];
-  return rankRelated(rel, rels, docEntities, domains, df, weights, s, postings, n).map((x) => x.rel);
+  return rankRelated(rel, rels, docEntities, domains, df, weights, s, postings, n, wdf, exclude).map((x) => x.rel);
 }
 
 export function weightMap(matchers: readonly EntityMatcher[]): Map<string, number> {
   const m = new Map<string, number>();
   for (const x of matchers) m.set(x.term, x.weight);
   return m;
+}
+
+/** 预计算每个实体的打分权重 weight/df（一次 plan 算一次，rankRelated 内层循环只查一次表） */
+export function weightDfMap(df: ReadonlyMap<string, number>, weights: ReadonlyMap<string, number>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [term, d] of df) out.set(term, weightOf(term, weights) / d);
+  return out;
 }
